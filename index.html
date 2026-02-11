@@ -1223,7 +1223,7 @@
 
         <div id="cloudConnectSection">
             <div id="firebaseSetupSection" style="display: none; margin-bottom: 15px; padding: 12px; background: #fef3c7; border-radius: 10px; font-size: 0.8rem;">
-                <strong><i class="fas fa-info-circle"></i> Configuration Firebase requise</strong>
+                <strong><i class="fas fa-info-circle"></i> Configuration Firebase</strong>
                 <p style="margin: 8px 0;">Pour activer le cloud, vous devez creer un projet Firebase gratuit:</p>
                 <ol style="margin-left: 20px; line-height: 1.6;">
                     <li>Allez sur <a href="https://console.firebase.google.com" target="_blank">console.firebase.google.com</a></li>
@@ -1232,11 +1232,21 @@
                     <li>Copiez l'URL de la base</li>
                 </ol>
                 <div class="form-group" style="margin-top: 10px;">
+                    <label style="font-size: 0.75rem; font-weight: 600; display: block; margin-bottom: 4px;">URL de la base de donnees</label>
                     <input type="text" id="firebaseUrlInput" placeholder="https://votre-projet.firebaseio.com" style="font-size: 0.8rem;">
-                    <button class="btn btn-primary btn-sm" onclick="saveFirebaseUrl()" style="margin-top: 8px; width: 100%;">
-                        <i class="fas fa-save"></i> Sauvegarder
-                    </button>
                 </div>
+                <div class="form-group" style="margin-top: 10px;">
+                    <label style="font-size: 0.75rem; font-weight: 600; display: block; margin-bottom: 4px;">
+                        <i class="fas fa-lock"></i> Token d'authentification (si erreur 401)
+                    </label>
+                    <input type="password" id="firebaseAuthInput" placeholder="Votre Database Secret ou token" style="font-size: 0.8rem;">
+                    <p style="font-size: 0.7rem; color: #92400e; margin-top: 4px;">
+                        Trouvable dans Firebase Console > Parametres du projet > Comptes de service > Secrets de la base de donnees
+                    </p>
+                </div>
+                <button class="btn btn-primary btn-sm" onclick="saveFirebaseConfig()" style="margin-top: 8px; width: 100%;">
+                    <i class="fas fa-save"></i> Sauvegarder la configuration
+                </button>
             </div>
 
             <div class="form-group">
@@ -1301,10 +1311,21 @@ const CLOUD_CODE_KEY = 'foodCostPro_cloudCode';
 
 /* --- FIREBASE CONFIG --- */
 const FIREBASE_URL_KEY = 'foodCostPro_firebaseUrl';
+const FIREBASE_AUTH_KEY = 'foodCostPro_firebaseAuth';
 const DEFAULT_FIREBASE_URL = 'https://encore-foodcost-default-rtdb.firebaseio.com';
 
 function getFirebaseUrl() {
     return DEFAULT_FIREBASE_URL;
+}
+
+function buildFirebaseUrl(path) {
+    const baseUrl = getFirebaseUrl();
+    const authToken = localStorage.getItem(FIREBASE_AUTH_KEY);
+    let url = `${baseUrl}${path}`;
+    if (authToken) {
+        url += (url.includes('?') ? '&' : '?') + 'auth=' + encodeURIComponent(authToken);
+    }
+    return url;
 }
 
 function toggleFirebaseSetup() {
@@ -1316,23 +1337,64 @@ function toggleFirebaseSetup() {
     if (savedUrl) {
         document.getElementById('firebaseUrlInput').value = savedUrl;
     }
+
+    // Pre-remplir avec le token existant
+    const savedAuth = localStorage.getItem(FIREBASE_AUTH_KEY);
+    if (savedAuth) {
+        document.getElementById('firebaseAuthInput').value = savedAuth;
+    }
 }
 
-function saveFirebaseUrl() {
+function saveFirebaseConfig() {
     const url = document.getElementById('firebaseUrlInput').value.trim();
-    if (!url || !url.includes('firebaseio.com') && !url.includes('firebasedatabase.app')) {
-        alert('Veuillez entrer une URL Firebase valide');
+    const authToken = document.getElementById('firebaseAuthInput').value.trim();
+
+    // Sauvegarder l'URL si fournie
+    if (url) {
+        if (!url.includes('firebaseio.com') && !url.includes('firebasedatabase.app')) {
+            alert('URL Firebase invalide. Doit contenir firebaseio.com ou firebasedatabase.app');
+            return;
+        }
+        localStorage.setItem(FIREBASE_URL_KEY, url);
+    }
+
+    // Sauvegarder le token d'auth
+    if (authToken) {
+        localStorage.setItem(FIREBASE_AUTH_KEY, authToken);
+    } else {
+        localStorage.removeItem(FIREBASE_AUTH_KEY);
+    }
+
+    if (!url && !authToken) {
+        alert('Veuillez entrer au moins une URL ou un token d\'authentification.');
         return;
     }
 
-    localStorage.setItem(FIREBASE_URL_KEY, url);
-
-    // Reinitialiser Firebase avec la nouvelle URL
+    // Reinitialiser Firebase avec la nouvelle config
     firebaseApp = null;
     firebaseDb = null;
 
-    alert('URL Firebase sauvegardee! Vous pouvez maintenant vous connecter.');
+    alert('Configuration Firebase sauvegardee! Vous pouvez maintenant vous connecter.');
     document.getElementById('firebaseSetupSection').style.display = 'none';
+}
+
+function handleFirebaseError(status, statusText) {
+    if (status === 401 || status === 403) {
+        alert(
+            'Erreur d\'authentification Firebase (HTTP ' + status + ')\n\n' +
+            'Votre base de donnees Firebase necessite une authentification.\n\n' +
+            'Solutions:\n' +
+            '1. Cliquez sur "Configurer Firebase" en bas\n' +
+            '2. Entrez votre token d\'authentification (Database Secret)\n' +
+            '3. Sauvegardez et reessayez\n\n' +
+            'Ou modifiez les regles de securite Firebase:\n' +
+            '{ ".read": true, ".write": true }'
+        );
+    } else if (status === 404) {
+        alert('Base de donnees Firebase introuvable (HTTP 404).\n\nVerifiez l\'URL dans "Configurer Firebase".');
+    } else {
+        alert('Erreur Firebase: HTTP ' + status + ' ' + statusText);
+    }
 }
 
 /* --- CLOUD SYNC VARIABLES --- */
@@ -1435,14 +1497,15 @@ async function connectToCloud() {
     console.log('Attempting to connect with code:', code);
 
     try {
-        const baseUrl = getFirebaseUrl();
-        const url = `${baseUrl}/restaurants/${code}.json`;
-        console.log('Fetching:', url);
+        const url = buildFirebaseUrl(`/restaurants/${code}.json`);
+        console.log('Fetching:', url.replace(/auth=[^&]+/, 'auth=***'));
 
         const response = await fetch(url);
 
         if (!response.ok) {
-            throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+            handleFirebaseError(response.status, response.statusText);
+            updateCloudBadgeSyncing(false);
+            return;
         }
 
         const cloudData = await response.json();
@@ -1484,11 +1547,17 @@ async function createNewCloud() {
     console.log('Creating new cloud with code:', code);
 
     try {
-        const baseUrl = getFirebaseUrl();
-
         // Vérifier si le code existe déjà
         console.log('Checking if code exists...');
-        const checkResponse = await fetch(`${baseUrl}/restaurants/${code}.json`);
+        const checkUrl = buildFirebaseUrl(`/restaurants/${code}.json`);
+        const checkResponse = await fetch(checkUrl);
+
+        if (!checkResponse.ok) {
+            handleFirebaseError(checkResponse.status, checkResponse.statusText);
+            updateCloudBadgeSyncing(false);
+            return;
+        }
+
         const existingData = await checkResponse.json();
 
         if (existingData) {
@@ -1507,14 +1576,16 @@ async function createNewCloud() {
             updatedAt: Date.now()
         };
 
-        const response = await fetch(`${baseUrl}/restaurants/${code}.json`, {
+        const response = await fetch(buildFirebaseUrl(`/restaurants/${code}.json`), {
             method: 'PUT',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(newData)
         });
 
         if (!response.ok) {
-            throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+            handleFirebaseError(response.status, response.statusText);
+            updateCloudBadgeSyncing(false);
+            return;
         }
 
         console.log('Cloud created successfully');
@@ -1545,8 +1616,8 @@ function setupCloudConnection(code) {
         if (syncInProgress || !isCloudConnected) return;
 
         try {
-            const baseUrl = getFirebaseUrl();
-            const response = await fetch(`${baseUrl}/restaurants/${cloudCode}.json`);
+            const response = await fetch(buildFirebaseUrl(`/restaurants/${cloudCode}.json`));
+            if (!response.ok) return;
             const cloudData = await response.json();
 
             if (cloudData && cloudData.version > localVersion) {
@@ -1591,8 +1662,14 @@ async function forceSync() {
     updateCloudBadgeSyncing(true);
 
     try {
-        const baseUrl = getFirebaseUrl();
-        const response = await fetch(`${baseUrl}/restaurants/${cloudCode}.json`);
+        const response = await fetch(buildFirebaseUrl(`/restaurants/${cloudCode}.json`));
+
+        if (!response.ok) {
+            handleFirebaseError(response.status, response.statusText);
+            updateCloudBadgeSyncing(false);
+            return;
+        }
+
         const cloudData = await response.json();
 
         if (cloudData && cloudData.data) {
@@ -1620,10 +1697,9 @@ async function saveToCloud() {
     updateCloudBadgeSyncing(true);
 
     try {
-        const baseUrl = getFirebaseUrl();
         localVersion = Date.now();
 
-        await fetch(`${baseUrl}/restaurants/${cloudCode}.json`, {
+        const response = await fetch(buildFirebaseUrl(`/restaurants/${cloudCode}.json`), {
             method: 'PATCH',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -1632,6 +1708,12 @@ async function saveToCloud() {
                 updatedAt: Date.now()
             })
         });
+
+        if (!response.ok) {
+            console.error(`Save to cloud failed: HTTP ${response.status}`);
+            return;
+        }
+
         lastSyncTime = Date.now();
     } catch (err) {
         console.error('Save to cloud error:', err);
@@ -1673,8 +1755,16 @@ async function tryAutoReconnect() {
     const savedCode = localStorage.getItem(CLOUD_CODE_KEY);
     if (savedCode) {
         try {
-            const baseUrl = getFirebaseUrl();
-            const response = await fetch(`${baseUrl}/restaurants/${savedCode}.json`);
+            const response = await fetch(buildFirebaseUrl(`/restaurants/${savedCode}.json`));
+
+            if (!response.ok) {
+                console.error(`Auto-reconnect failed: HTTP ${response.status}`);
+                if (response.status === 401 || response.status === 403) {
+                    localStorage.removeItem(CLOUD_CODE_KEY);
+                }
+                return;
+            }
+
             const cloudData = await response.json();
 
             if (cloudData) {
